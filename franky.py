@@ -8,7 +8,6 @@ import pytz
 from dotenv import load_dotenv
 import discord
 from discord.ext import commands, tasks
-from cogwatch import Watcher
 import config
 import support
 import bot_setup
@@ -113,7 +112,10 @@ async def on_ready():
     global watcher
 
     # Start cogwatch: one watcher, else one save reloads the cog once per watcher
-    if watcher is None:
+    # Only on a development copy: in production the code is in the image, and a
+    # save must not change the running bot
+    if watcher is None and os.getenv("HOT_RELOAD") == "1":
+        from cogwatch import Watcher
         watcher = Watcher(bot, path='cogs')
         await watcher.start()
 

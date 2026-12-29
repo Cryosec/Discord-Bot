@@ -1,7 +1,8 @@
-# Secrets and local config: the container gets them from the /app volume, never from the image
+# Secrets and local config: the container gets them from the /config volume, never from the image
 **/.env
 **/.env.*
 /config.py
+/dev/config/
 .claude/
 tests/
 
@@ -46,6 +47,10 @@ database.old
 webui/frontend/dist/
 webui/frontend/dist-ssr/
 *.local
+
+Dockerfile
+docker-compose.dev.yml
+.github/
 
 # Legacy / host-specific files not needed in the image
 webui/backend/oldapp.py

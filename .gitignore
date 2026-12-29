@@ -20,7 +20,6 @@ webui/backend/oldapp.py
 .pnpm-store/
 
 # ─── Deployment / host-specific files (not for VCS) ───
-/Dockerfile
 old_Dockerfile
 lord-franklin-bot.xml
 shelve2maria.py
@@ -34,5 +33,6 @@ database.old
 # NOTE: webui/ is intentionally tracked (previously ignored as /webui)
 
 # ─── Local dev ───
+/dev/config/
 .venv/
 .pytest_cache/

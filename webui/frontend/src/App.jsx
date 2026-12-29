@@ -1,5 +1,4 @@
 // src/App.js
-/* eslint-disable react/prop-types */
 import React, { useState } from 'react';
 
 // Import Auth components

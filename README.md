@@ -7,18 +7,9 @@
 This is the code for the Discord bot Lord Franklin used in the [community server](https://discord.gg/drewski) of [Youtuber](https://www.youtube.com/user/DrewskiTheAdventurer) and [Streamer](https://www.twitch.tv/operatordrewski/) OperatorDrewski.
 The code is mostly specific to the structure and use-case in said server, but can be easily modified and adapted for a moltitude of servers. This bot is not meant to be run on multiple servers at the same time, instead being coded to best work with a single guild per instance.
 
-## Requirements
-The bot requires the following python requirements to run correctly:
+## Development and deployment
 
-* python-dotenv
-* pytz
-* asyncio
-* cogwatch
-* sqlalchemy
-* mariadb
-* py-cord
-
-You can find these in the requirements.txt file.
+The bot and its web dashboard run in one Docker container, with MariaDB and Redis next to it. See [docs/workflow.md](docs/workflow.md) for the test bot, the tests and the deployment.
 
 ## Setting up
 
@@ -30,10 +21,6 @@ This token will be auto-loaded when executing the main python script, hence the 
 
 The bot uses a `config.py` file with the necessary global variables. By default the bot needs:
 
-* Persistence files:
-    * `WARNINGS` set to a filename for the warnings list.
-    * `TIMED` set to a filename for the list of timed events.
-    * `JAC` set to a filename for the list of users who posted in the join-a-clan channel.
 * `GUILD` set with the integer ID of the Guild the bot will run in.
 * Roles:
     * `MOD_ID` set to the integer ID of the moderator role.
@@ -136,30 +123,7 @@ DAYZ_DESC
 
 Other variables used throughout the code are not listed here as they are part of temporary commands or events.
 
-## Deployment
-
-I run this bot inside a Docker container, on ~~a Raspberry Pi 4 connected through ethernet~~ (bot has been moved) an unRAID server. The container used by the bot is a Debian Bookworm image, with some necessary changes done at creation time:
-
-```Dockerfile
-FROM debian:bookworm-slim
-
-WORKDIR /app
-
-RUN apt-get update && apt-get install -y libmariadb3 libmariadb-dev
-
-RUN apt-get install -y python3-pip python3.11-venv
-
-ENV VIRTUAL_ENV=/opt/venv
-RUN python3 -m venv $VIRTUAL_ENV
-ENV PATH="$VIRTUAL_ENV/bin:$PATH"
-
-COPY requirements.txt .
-RUN pip install -r requirements.txt
-
-COPY ./ /app/
-
-CMD ["python", "-u", "franky.py"]
-```
+## Database
 
 The bot connects to a MariaDB container, which must be setup and run separately, through the `database.py` cog. Within this file, the usual connection parameters are loaded from `.env`:
 

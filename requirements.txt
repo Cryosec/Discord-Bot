@@ -1,10 +1,11 @@
+# Direct dependencies. The image installs requirements.lock: after a change run
+#   uv pip compile requirements.txt --python-version 3.11 -o requirements.lock
 requests
 redis
 python-dotenv
 pytz
 cogwatch
-sqlalchemy
-mariadb
+mariadb<2
 py-cord==2.8.1
 Flask>=2.0
 Flask-Session>=0.8

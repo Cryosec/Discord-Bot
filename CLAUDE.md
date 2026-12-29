@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 "Lord Franklin" — a **single-guild** Discord moderation/community bot (py-cord) for OperatorDrewski's server, plus an optional web admin dashboard for moderators. The bot is a live production service that performs destructive actions (bans, kicks, message deletion, timeouts), so treat changes accordingly (see Testing & rollout).
 
-> ⚠️ **CRITICAL — `cogs/` is live-editing production.** The running bot watches `cogs/` with **cogwatch** and hot-reloads on save. Any edit you write to a file under `cogs/` is applied to the **production bot immediately**, with no build, restart, or deploy step and no confirmation. There is no staging boundary between the working tree and prod for cog code. Do not edit files in `cogs/` as scratch/experimentation, do not save partial or intermediate states, and never leave a cog in a broken state — a syntax error or exception at import time takes that cog (and its moderation coverage) offline the moment you save. Make changes only when they are complete and correct, or work on a copy outside `cogs/` first.
+> ⚠️ **Production runs a Docker image, see [docs/workflow.md](docs/workflow.md).** A merge into `main` publishes the image that the server uses next. The old setup mounted the repository on `/app` and hot-reloaded `cogs/`: until the server has moved to the image, a file saved in **the server's copy** of `cogs/` still goes live at once. A development checkout is never live.
 
 ## Big picture: two processes, one database
 
@@ -26,14 +26,15 @@ The bot requires a `.env` (secrets: `DISCORD_TOKEN`, `DB_USERNAME/PASSWORD/HOST/
 - **Frontend dev server:** `cd webui/frontend && npm run dev`
 - **Frontend build:** `cd webui/frontend && npm run build` (Vite → `dist/`, which Flask serves in production)
 - **Frontend lint:** `cd webui/frontend && npm run lint`
-- **Docker (both processes in one container):** the root [Dockerfile](Dockerfile) builds the frontend, then its `CMD` runs gunicorn in the background and the bot in the foreground. Deployment is via the unRAID template `lord-franklin-bot.xml`.
+- **Docker (both processes in one container):** [Dockerfile](Dockerfile) builds the frontend and the Python packages (`requirements.lock`, compiled from `requirements.txt` with uv). [deploy/entrypoint.sh](deploy/entrypoint.sh) runs [migrate.py](migrate.py) (backup, then the new files of `migrations/`), the web UI in a restart loop and the bot in the foreground. `/config` holds `config.py`, `.env`, `logs/` and `backups/`. `deploy/smoke.sh <image>` checks an image against a throwaway MariaDB and Redis; CI does it on every push.
+- **Test bot:** `docker compose -f docker-compose.dev.yml up --build`, with the config that `dev/setup_guild.py` writes for the test server.
 
 - **Tests:** `python -m pytest -q tests` in a venv with `requirements-dev.txt` (py-cord, pytz, pytest, plus Flask, Flask-Session, redis, requests, python-dotenv for `tests/test_webui_auth.py`). `tests/conftest.py` stubs `config.py` and `cogs.database` (no DB or Discord connection needed). There is no linter config beyond inline `# pylint: disable=...` headers.
 - **AutoMod rules:** `python automod_rules.py --check` validates `config.py` and prints the rules without API calls. Without flags it creates/updates the rules (alert only). `--enforce <rule…|all>` / `--alert-only <rule…>` add/remove the block action, `--disable` turns all bot rules off (rollback).
 
 ## Bot architecture
 
-`franky.py` is the entry point: it loads the cogs listed in `bot_setup.INIT_EXTENSIONS` with the intents of `bot_setup.build_intents()`, sets the `!`/mention prefix and owner, then runs two `@tasks.loop` background jobs — `check_timers` (every 60 min, logic in [timers.py](timers.py): expires temp mutes/bans and prunes JAC entries older than 14 days) and `war_channel` (every 15 min). On `on_ready` it starts the **cogwatch** hot-reloader watching `cogs/` and registers the persistent `Survivor` button view.
+`franky.py` is the entry point: it loads the cogs listed in `bot_setup.INIT_EXTENSIONS` with the intents of `bot_setup.build_intents()`, sets the `!`/mention prefix and owner, then runs two `@tasks.loop` background jobs — `check_timers` (every 60 min, logic in [timers.py](timers.py): expires temp mutes/bans and prunes JAC entries older than 14 days) and `war_channel` (every 15 min). On `on_ready` it starts the **cogwatch** hot-reloader watching `cogs/` (only with `HOT_RELOAD=1`, set by the test stack) and registers the persistent `Survivor` button view.
 
 **No privileged intents.** Discord denied `members`, `message_content` and `presences`; all three are off. Consequences:
 - `message.content`, `embeds`, `attachments` are empty, except in DMs, in messages that mention the bot, and in interactions. Prefix commands work only as `@bot cmd`. Never write a filter that reads message content: use an AutoMod rule.
@@ -60,9 +61,9 @@ Cogs live in `cogs/`, each exporting `setup(bot)`:
 
 ## Data model
 
-MariaDB tables (no ORM, no migration framework): `jac`, `timers`, `warn_user`, `warn_reasons`, `new_users`, `kill_board`. The schema is defined implicitly by the SQL in [cogs/database.py](cogs/database.py); the original `CREATE TABLE` statements and the one-time migration from the legacy Python `shelve` persistence live in [scripts/shelve2maria.py](scripts/shelve2maria.py). The `scripts/*.db` files are the old shelve dumps.
+MariaDB tables (no ORM): `jac`, `timers`, `warn_user`, `warn_reasons`, `new_users`, `kill_board`. The schema is defined implicitly by the SQL in [cogs/database.py](cogs/database.py); the `CREATE TABLE` statements are in [migrations/2021-01-01_initial_schema.sql](migrations/2021-01-01_initial_schema.sql).
 
-Schema changes since then are plain SQL files in [migrations/](migrations), run by hand on the DB (idempotent, additive). Bot code must keep working before the migration runs: `jac.guild_id` ([2026-10-29_jac_guild_id.sql](migrations/2026-10-29_jac_guild_id.sql)) is read with `SELECT *` and written with a fallback on "Unknown column". `jac.link` ([2026-12-29_jac_link.sql](migrations/2026-12-29_jac_link.sql)) falls back to "Not available" when the link does not fit.
+Schema changes since then are plain SQL files in [migrations/](migrations) (idempotent, additive), applied once each by `migrate.py` at the container start and recorded in `schema_migrations`. Bot code must keep working before the migration runs: `jac.guild_id` ([2026-10-29_jac_guild_id.sql](migrations/2026-10-29_jac_guild_id.sql)) is read with `SELECT *` and written with a fallback on "Unknown column". `jac.link` ([2026-12-29_jac_link.sql](migrations/2026-12-29_jac_link.sql)) falls back to "Not available" when the link does not fit.
 
 ## Web UI
 
@@ -73,13 +74,13 @@ Schema changes since then are plain SQL files in [migrations/](migrations), run 
 
 - **py-cord, not discord.py.** The Docker build explicitly uninstalls `discord.py` and installs `py-cord`. Do not introduce discord.py-only APIs.
 - **Timestamps are US/Central.** All persisted dates and timer comparisons use `tz_TX = pytz.timezone("US/Central")` with the format `"%b-%d-%Y %H:%M:%S"` (the community is US-based). Only `on_ready`'s console print uses Europe/Rome. Match the Central-time convention when touching timers or dates.
-- **Cogs hot-reload on save via cogwatch — this means saving a file in `cogs/` edits production live** (see the critical warning at the top). The owner can also `!reload <cog>` or `!reconf`. **`timers.py`, `support.py`, `franky.py`, `bot_setup.py` and `cogs/database.py` are not hot-reloaded**: a change that touches them and a cog must be deployed with the container stopped, not copied file by file.
+- **Hot reload exists only in the test stack** (`HOT_RELOAD=1`). `timers.py`, `support.py`, `franky.py`, `bot_setup.py` and `cogs/database.py` are never hot-reloaded: restart the bot. The owner can also `@bot reload <cog>` or `@bot reconf`.
 - Legacy/dead files to ignore: `database.old`, `webui/backend/oldapp.py`, `old_Dockerfile`, `scripts/*.db`.
 - **git ownership:** on this unRAID host git may reject the repo with "dubious ownership"; fix once with `git config --global --add safe.directory /mnt/user/appdata/discord-bot/v4`.
 
 ## Testing & rollout
 
-This is a live single-guild production bot with irreversible moderation actions, and there is **no test guild**: the first contact with real Discord is production. Before deploying a change:
+This is a live single-guild production bot with irreversible moderation actions, and AutoMod, buttons and permissions behave differently on real Discord than in the unit tests. Use the test bot in its own guild first. Before deploying a change:
 
 - Add or update a pytest test for every handler or command you touch (mock bot/guild/channel; build real py-cord payload objects such as `discord.raw_models.RawAuditLogEntryEvent(data)` or `discord.AutoModActionExecutionEvent(state, data)` so attribute-name errors show up). The suite must pass.
 - Roll out new automated actions in dry run first (`AUTOMOD_DRY_RUN = True`, AutoMod rules alert-only), then enforce one rule at a time.

@@ -1,0 +1,46 @@
+# Test bot on a development machine: its own database, Redis and Discord server.
+# Source files are mounted, so a saved cog is reloaded in the test bot.
+#   docker compose -f docker-compose.dev.yml up --build
+# First time: see docs/workflow.md
+name: lord-franklin-dev
+services:
+  db:
+    image: mariadb:11
+    environment:
+      MARIADB_ROOT_PASSWORD: dev
+      MARIADB_DATABASE: franklin
+      MARIADB_USER: franklin
+      MARIADB_PASSWORD: dev
+    volumes:
+      - db:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      retries: 20
+  redis:
+    image: redis:7
+  bot:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    # The files belong to the user of the development machine
+    user: "${DEV_UID:-1000}:${DEV_GID:-1000}"
+    environment:
+      HOT_RELOAD: "1"
+      WEBUI: "${WEBUI:-0}"
+      WEB_WORKERS: "1"
+    ports:
+      - "127.0.0.1:5080:5000"
+    volumes:
+      - ./dev/config:/config
+      - ./cogs:/app/cogs:ro
+      - ./franky.py:/app/franky.py:ro
+      - ./bot_setup.py:/app/bot_setup.py:ro
+      - ./support.py:/app/support.py:ro
+      - ./timers.py:/app/timers.py:ro
+      - ./webui/backend/app.py:/app/webui/backend/app.py:ro
+volumes:
+  db:
