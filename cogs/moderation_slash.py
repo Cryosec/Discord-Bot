@@ -331,7 +331,7 @@ class ModerationSlash(commands.Cog):
                 # Users with closed DMs must be banned all the same
                 try:
                     await member.send(
-                        f"You have ben temporarily banned from Drewski's Operators server. The ban lasts {dur}."
+                        f"You have been temporarily banned from Drewski's Operators server. The ban lasts {dur}."
                     )
                 except discord.HTTPException as err:
                     log.info("Unable to send the tempban notice to %s: %s", member.id, err)
@@ -352,7 +352,7 @@ class ModerationSlash(commands.Cog):
 
                 await ctx.respond(
                     embed=discord.Embed(
-                        title=f"User {member} has ben temporarily banned for {dur}",
+                        title=f"User {member} has been temporarily banned for {dur}",
                         colour=config.RED,
                     )
                 )
