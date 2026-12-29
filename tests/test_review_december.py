@@ -377,3 +377,41 @@ def test_a_failed_command_restores_the_earlier_timer(command, row):
     add = cog.database.addTimerMute if command == "mute" else cog.database.addTimerBan
     assert add.call_args.args == ("7", END)
     cog.database.delTimer.assert_not_called()
+
+
+# --- Calls to py-cord: a MagicMock accepts arguments that the library removed ---
+
+def _library_calls():
+    """(file:line, method, keywords) of every call whose name is a method of a Discord object."""
+    import ast
+    from pathlib import Path
+    root = Path(events.__file__).resolve().parents[1]
+    files = ["franky.py", "support.py", "timers.py"] + [
+        f"{name.replace('.', '/')}.py" for name in __import__("bot_setup").INIT_EXTENSIONS]
+    for file in files:
+        for node in ast.walk(ast.parse((root / file).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+                yield f"{file}:{node.lineno}", node.func.attr, {k.arg for k in node.keywords if k.arg}
+
+
+OWNERS = [discord.Guild, discord.Member, discord.TextChannel, discord.Message, discord.Bot,
+          discord.ApplicationContext, discord.InteractionResponse, discord.Webhook, discord.Embed]
+
+
+def test_keywords_exist_in_the_installed_library():
+    import inspect
+    wrong = []
+    for where, method, keywords in _library_calls():
+        accepted = [inspect.signature(getattr(o, method)).parameters for o in OWNERS if callable(getattr(o, method, None))]
+        if keywords and accepted and not any(
+                keywords <= set(p) or any(x.kind == x.VAR_KEYWORD for x in p.values()) for p in accepted):
+            wrong.append((where, method, sorted(keywords)))
+    assert not wrong
+
+
+def test_unexpected_tempban_error_leaves_no_timer(monkeypatch):
+    cog, ctx, _ = _timer_cog(monkeypatch)
+    ctx.guild.fetch_member = AsyncMock(side_effect=_http(discord.NotFound, 404))
+    ctx.guild.ban.side_effect = TypeError("library change")
+    asyncio.run(cog.tempban_user.callback(cog, ctx, _member(), "1d", "x"))
+    cog.database.delTimer.assert_called_once_with("7")

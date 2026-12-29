@@ -167,8 +167,8 @@ class ModerationSlash(commands.Cog):
 
             try:
                 await member.add_roles(role)
-            except discord.HTTPException as err:
-                log.error("Unable to mute %s: %s", member, err)
+            except Exception as err:
+                log.exception("Unable to mute %s: %s", member, err)
                 await self.undo_timer(str(member.id), "mute", end_string, previous)
                 await ctx.respond(f"The mute failed: {err}")
                 return
@@ -337,9 +337,9 @@ class ModerationSlash(commands.Cog):
                     log.info("Unable to send the tempban notice to %s: %s", member.id, err)
 
                 try:
-                    await ctx.guild.ban(member, reason=support.clip(reason, AUDIT_REASON_MAX), delete_message_days=0)
-                except discord.HTTPException as err:
-                    log.error("Unable to tempban %s: %s", member, err)
+                    await ctx.guild.ban(member, reason=support.clip(reason, AUDIT_REASON_MAX), delete_message_seconds=0)
+                except Exception as err:
+                    log.exception("Unable to tempban %s: %s", member, err)
                     await self.undo_timer(str(member.id), "ban", end_string, previous)
                     await ctx.respond(f"The ban failed: {err}")
                     return
