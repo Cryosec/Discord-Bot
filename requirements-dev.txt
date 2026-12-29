@@ -4,7 +4,7 @@ py-cord==2.8.1
 pytz
 # tests/test_webui_auth.py imports webui/backend/app.py
 Flask>=2.0
-Flask-Session
+Flask-Session>=0.8
 redis
 requests
 python-dotenv

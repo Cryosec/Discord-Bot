@@ -41,23 +41,31 @@ except ValueError:
     log.critical(f"Invalid DB_PORT value: '{DB_PORT_STR}'. Must be an integer.")
     sys.exit("Error: Invalid DB_PORT.")
 
-# --- Connection Pool Configuration ---
-# Stored globally for access by the Database class instance
-# Adjust pool_size based on expected concurrent DB operations from the bot
-POOL_CONFIG = {
+# --- Connection Configuration ---
+# One connection per call, no driver pool. The mariadb pool loses a connection
+# each time the server is down during a call and never replaces it: after five
+# losses every call failed until a bot restart (January 2026).
+# The timeouts (seconds) keep a hung server from holding a worker thread forever.
+DB_CONFIG = {
     'user': DB_USER,
     'password': DB_PASS,
     'host': DB_HOST,
     'port': DB_PORT,
     'database': DB_NAME,
-    'pool_name': 'discord_bot_pool', # Name the pool
-    'pool_size': 5, # Start with 5, adjust as needed
-    'autocommit': False # Explicitly manage commits
-    # 'pool_reset_session': True # Optional: Reset session variables when connection is returned
+    'autocommit': False, # Explicitly manage commits
+    'connect_timeout': 5,
+    'read_timeout': 15,
+    'write_timeout': 15,
 }
+MAX_CONNECTIONS = 5 # Concurrent calls of the bot, see AsyncDatabase
+
+# Length of warn_reasons.reason and of warn_user.tag. The server refuses longer texts.
+TEXT_MAX = 150
 
 # "Unknown column": a migration in migrations/ did not run yet
 ER_BAD_FIELD_ERROR = 1054
+# "Data too long for column"
+ER_DATA_TOO_LONG = 1406
 
 # --- Database Class ---
 class Database(commands.Cog):
@@ -67,45 +75,21 @@ class Database(commands.Cog):
 
     def __init__(self, bot):
         self.bot = bot
-        # You could potentially test the pool connection here once if desired
-        # self._test_pool_connection()
-        log.info("Database Cog initialized, using connection pool '%s'", POOL_CONFIG['pool_name'])
+        log.info("Database Cog initialized")
 
     def _get_connection(self):
-        """Gets a connection from the pool."""
+        """Opens a connection. The caller closes it."""
         try:
-            # The connector handles getting a connection from the named pool
-            # using the configuration provided when the pool was likely first implicitly created.
-            # It's important that mariadb.connect is called with these pool args somewhere,
-            # often just implicitly by the first request for a pooled connection.
-            # For safety, we can pass the config each time, though it should reuse the named pool.
-            conn = mariadb.connect(**POOL_CONFIG)
-            # log.debug("Acquired connection from pool '%s'.", POOL_CONFIG['pool_name'])
-            return conn
+            return mariadb.connect(**DB_CONFIG)
         except mariadb.Error as e:
-            log.error(f"Error getting connection from pool '{POOL_CONFIG['pool_name']}': {e}", exc_info=True)
+            log.error(f"Error connecting to the database: {e}", exc_info=True)
             raise # Re-raise the exception to be handled by the calling method
-
-    def _test_pool_connection(self):
-        """Optional: Test pool connection on init."""
-        conn = None
-        try:
-            conn = self._get_connection()
-            conn.ping()
-            log.info("Database connection pool test successful.")
-        except mariadb.Error as e:
-            log.critical(f"CRITICAL: Failed to connect to database pool on init: {e}", exc_info=True)
-            # Depending on bot structure, might want to sys.exit or raise specific error
-        finally:
-            if conn:
-                try: conn.close()
-                except: pass
 
     # --- Refactored Database Methods ---
 
     ### JAC DATABASE ###
     def _execute_query(self, query, params=None, fetch=None, commit=False):
-        """Helper method to execute queries using the connection pool."""
+        """Helper method to execute one query on its own connection."""
         conn = None
         cursor = None
         try:
@@ -141,9 +125,8 @@ class Database(commands.Cog):
                 try: cursor.close()
                 except mariadb.Error: pass
             if conn:
-                try: conn.close() # IMPORTANT: Return connection to pool
+                try: conn.close()
                 except mariadb.Error: pass
-                # log.debug("Returned connection to pool.")
 
     def getJac(self):
         """Retrieves all JAC entries.
@@ -159,13 +142,29 @@ class Database(commands.Cog):
         return self._execute_query(statement, params=(user_id,), fetch='all')
 
     def addJac(self, user_id: str, link: str, date: str, guild_id: str = None):
-        """Adds a new entry to the jac table, with the server id of the invite if known."""
-        statement = "INSERT INTO jac (user_id, link, date) VALUES (%s, %s, %s)"
+        """Stores the ad of a user, with the server id of the invite if known.
+
+        One row per user: an expired row that check_timers did not remove yet is
+        replaced. A link longer than the column is stored as "Not available"
+        (guild_id still finds a second ad), so the 14-day limit always applies.
+        """
+        try:
+            return self._insert_jac(user_id, link, date, guild_id)
+        except mariadb.Error as err:
+            if getattr(err, "errno", None) != ER_DATA_TOO_LONG:
+                raise
+            log.warning("JAC link of %s is too long for the column: run migrations/2026-12-29_jac_link.sql", user_id)
+            return self._insert_jac(user_id, "Not available", date, guild_id)
+
+    def _insert_jac(self, user_id, link, date, guild_id):
+        statement = """INSERT INTO jac (user_id, link, date) VALUES (%s, %s, %s)
+        ON DUPLICATE KEY UPDATE link=VALUES(link), date=VALUES(date)"""
         if guild_id is None:
             return self._execute_query(statement, params=(user_id, link, date), commit=True)
         try:
             return self._execute_query(
-                "INSERT INTO jac (user_id, link, date, guild_id) VALUES (%s, %s, %s, %s)",
+                """INSERT INTO jac (user_id, link, date, guild_id) VALUES (%s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE link=VALUES(link), date=VALUES(date), guild_id=VALUES(guild_id)""",
                 params=(user_id, link, date, guild_id), commit=True)
         except mariadb.Error as err:
             if getattr(err, "errno", None) != ER_BAD_FIELD_ERROR:
@@ -242,7 +241,7 @@ class Database(commands.Cog):
         try:
             # Use SQL COUNT(*) to get the count directly from the database
             statement = "SELECT COUNT(*) AS warning_count FROM warn_reasons WHERE reason=%s AND user_id=%s"
-            data = (reason, user_id)
+            data = (reason[:TEXT_MAX], user_id)
 
             # fetch='one' will return a single row (as a dictionary due to dictionary=True)
             # In this case, the dictionary will look like {'warning_count': count}
@@ -307,8 +306,8 @@ class Database(commands.Cog):
         reason_insert_statement = "INSERT INTO warn_reasons (user_id, reason) VALUES (%s, %s)"
 
         def work(cursor):
-            cursor.execute(user_update_statement, (user_id, tag))
-            cursor.execute(reason_insert_statement, (user_id, reason))
+            cursor.execute(user_update_statement, (user_id, tag[:TEXT_MAX]))
+            cursor.execute(reason_insert_statement, (user_id, reason[:TEXT_MAX]))
             return cursor.rowcount
 
         return self._transaction(work, f"adding {counter} for user {user_id}")
@@ -328,7 +327,7 @@ class Database(commands.Cog):
         else:
             reason_delete_statement = ("DELETE FROM warn_reasons WHERE user_id=%s AND reason=%s "
                                        "ORDER BY id DESC LIMIT 1")
-            params = (user_id, reason)
+            params = (user_id, reason[:TEXT_MAX]) # as _add_infraction stored it
         user_update_statement = f"UPDATE warn_user SET {counter} = GREATEST({counter} - 1, 0) WHERE user_id=%s"
 
         def work(cursor):
@@ -471,13 +470,13 @@ class AsyncDatabase:
     """Awaitable twin of Database: each call runs in a worker thread.
 
     The sync Database blocks the event loop, so bot code awaits this facade.
-    One asyncio.Semaphore of POOL_CONFIG['pool_size'] slots is stored on the
+    One asyncio.Semaphore of MAX_CONNECTIONS slots is stored on the
     bot (bot.db_limiter) and shared by every facade: cogs and franky.py build
     their own, and cogwatch builds new cog instances on reload, but the bot
     object (and so the limiter) lives as long as the process. A slot is freed
     when the worker thread ends (done callback of the executor future), never
     when the awaiting coroutine is cancelled: a cancelled await leaves the
-    query running, and its pooled connection busy, until it ends.
+    query running, and its connection open, until it ends.
     The methods are explicit (no __getattr__): a typo fails at import.
     """
 
@@ -488,7 +487,7 @@ class AsyncDatabase:
     def _limiter(self):
         limiter = getattr(self.bot, "db_limiter", None)
         if not isinstance(limiter, asyncio.Semaphore):
-            limiter = asyncio.Semaphore(POOL_CONFIG['pool_size'])
+            limiter = asyncio.Semaphore(MAX_CONNECTIONS)
             self.bot.db_limiter = limiter
         return limiter
 

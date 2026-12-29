@@ -234,6 +234,11 @@ class Closing:
         self.after = after  # callable (sync or async): DB update, runs after the edit
 
 
+def clip(text: str, limit: int) -> str:
+    """Cut a text to a Discord limit: embed description 4096, embed field 1024."""
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
 def is_mod(user) -> bool:
     """True if the member holds config.MOD_ID or config.ADMIN_ID (interaction members carry roles)."""
     allowed = {config.MOD_ID, config.ADMIN_ID}

@@ -70,13 +70,13 @@ def test_limiter_is_on_the_bot_with_the_pool_size(real_db_module):
         await a.getJac()
 
     asyncio.run(go())
-    assert bot.db_limiter._value == real_db_module.POOL_CONFIG["pool_size"]
+    assert bot.db_limiter._value == real_db_module.MAX_CONNECTIONS
     assert b._limiter() is a._limiter() is bot.db_limiter
 
 
 def test_concurrency_never_exceeds_pool_size_across_facades(real_db_module):
     bot = _bot()
-    size = real_db_module.POOL_CONFIG["pool_size"]
+    size = real_db_module.MAX_CONNECTIONS
     facades = [_facade(real_db_module, bot) for _ in range(3)]
     lock = threading.Lock()
     state = {"now": 0, "peak": 0}
@@ -111,7 +111,7 @@ def test_concurrency_never_exceeds_pool_size_across_facades(real_db_module):
 
 def test_cancelled_await_keeps_its_slot_until_the_thread_ends(real_db_module):
     bot = _bot()
-    size = real_db_module.POOL_CONFIG["pool_size"]
+    size = real_db_module.MAX_CONNECTIONS
     facade = _facade(real_db_module, bot)
     started = threading.Semaphore(0)
     release = threading.Event()
@@ -155,13 +155,13 @@ def test_slot_is_released_after_an_error(real_db_module):
     facade._db.getJac = lambda: (_ for _ in ()).throw(RuntimeError("x"))
 
     async def go():
-        for _ in range(real_db_module.POOL_CONFIG["pool_size"] + 2):
+        for _ in range(real_db_module.MAX_CONNECTIONS + 2):
             with pytest.raises(RuntimeError):
                 await facade.getJac()
         await asyncio.sleep(0.01)
 
     asyncio.run(go())
-    assert bot.db_limiter._value == real_db_module.POOL_CONFIG["pool_size"]
+    assert bot.db_limiter._value == real_db_module.MAX_CONNECTIONS
 
 
 def test_limiter_survives_re_instantiating_the_cog(real_db_module):

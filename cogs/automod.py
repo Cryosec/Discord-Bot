@@ -203,7 +203,11 @@ class AutoMod(commands.Cog):
             except (AttributeError, discord.HTTPException) as err:
                 log.error("Unable to delete message %s: %s", payload.message_id, err)
                 return
-        await self.database.addKillCount(str(payload.user_id))
+        # The counter must not stop the sanction that follows
+        try:
+            await self.database.addKillCount(str(payload.user_id))
+        except Exception:
+            log.exception("Kill count of %s not stored", payload.user_id)
 
     async def fetch_member(self, guild, user_id):
         """Member from the API (no GUILD_MEMBERS cache), None if the user left."""
@@ -282,7 +286,10 @@ class AutoMod(commands.Cog):
             )
 
         reason = f"User sent prohibited word in {channel}"
-        await self.database.addWarning(str(payload.user_id), str(user.name), reason)
+        try:
+            await self.database.addWarning(str(payload.user_id), str(user.name), reason)
+        except Exception:
+            log.exception("Warning of %s not stored", payload.user_id)
 
         # Generate log embed
         embed = discord.Embed(

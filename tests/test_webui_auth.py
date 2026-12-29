@@ -501,3 +501,79 @@ def test_callback_without_regenerate_still_logs_in(webapp, monkeypatch):
     assert not hasattr(webapp.app.session_interface, "regenerate")
     assert client.get("/api/auth/discord/callback?code=c&state=st").status_code == 302
     assert session_data(client)["user_id"] == "42"
+
+
+# --- Logout and input validation ---
+
+@pytest.fixture
+def sid_app(webapp):
+    """Cookie sessions with a sid, as Flask-Session gives them."""
+    from flask.sessions import SecureCookieSessionInterface
+
+    class WithSid(SecureCookieSessionInterface):
+        def open_session(self, app, request):
+            session = super().open_session(app, request)
+            session.sid = "sid-1"
+            return session
+
+    webapp.app.session_interface = WithSid()
+    return webapp
+
+
+def test_logout_survives_a_concurrent_request(sid_app):
+    """A request that ends after the logout writes the old session back."""
+    client = sid_app.app.test_client()
+    login(client)
+    assert client.get("/api/_protected").status_code == 200
+    assert client.post("/api/auth/logout").status_code == 200
+    login(client)  # the old session data is back, with the same sid
+    assert client.get("/api/_protected").status_code == 401
+    assert min(sid_app.keys.ttls.values()) >= sid_app.app.permanent_session_lifetime.total_seconds()
+
+
+def test_logout_does_not_deny_other_sessions_of_the_user(webapp):
+    client = webapp.app.test_client()
+    login(client)
+    client.post("/api/auth/logout")
+    other = webapp.app.test_client()
+    login(other)
+    assert other.get("/api/_protected").status_code == 200
+
+
+GOOD_ID, GOOD_DATE = "123456789012345678", "Dec-29-2026 10:00:00"
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/jac", {"user_id": "abc", "link": "https://discord.gg/x", "date": GOOD_DATE}),
+    ("/api/jac", {"user_id": GOOD_ID, "link": "javascript:alert(1)", "date": GOOD_DATE}),
+    ("/api/jac", {"user_id": GOOD_ID, "link": "https://discord.gg/x", "date": "Dec-31-9999 00:00:00"}),
+    ("/api/timers/mute", {"user_id": "1", "endMute": GOOD_DATE}),
+    ("/api/timers/ban", {"user_id": {"a": 1}, "endBan": GOOD_DATE}),
+    ("/api/warnings", {"user_id": GOOD_ID, "tag": "t", "reason": "r" * 151}),
+    ("/api/kicks", {"user_id": "x", "tag": "t", "reason": "r"}),
+    ("/api/bans", {"user_id": GOOD_ID, "tag": "t" * 151, "reason": "r"}),
+    ("/api/bans", ["not", "an", "object"]),
+])
+def test_bad_input_is_refused_before_the_database(webapp, monkeypatch, path, body):
+    conn, cur = MagicMock(), MagicMock()
+    monkeypatch.setattr(webapp, "get_db_connection", lambda: (conn, cur))
+    client = webapp.app.test_client()
+    login(client)
+    assert client.post(path, json=body).status_code == 400
+    cur.execute.assert_not_called()
+
+
+@pytest.mark.parametrize("path, body", [
+    ("/api/jac", {"user_id": GOOD_ID, "link": "https://discord.gg/x", "date": GOOD_DATE}),
+    ("/api/jac", {"user_id": GOOD_ID, "link": "https://discord.gg/x?event=123", "date": GOOD_DATE}),
+    ("/api/timers/ban", {"user_id": GOOD_ID, "endBan": GOOD_DATE}),
+    ("/api/warnings", {"user_id": GOOD_ID, "tag": "t", "reason": "r" * 150}),
+])
+def test_good_input_is_stored(webapp, monkeypatch, path, body):
+    conn, cur = MagicMock(), MagicMock()
+    cur.fetchone.return_value = {}
+    monkeypatch.setattr(webapp, "get_db_connection", lambda: (conn, cur))
+    client = webapp.app.test_client()
+    login(client)
+    assert client.post(path, json=body).status_code in (200, 201)
+    conn.commit.assert_called_once()

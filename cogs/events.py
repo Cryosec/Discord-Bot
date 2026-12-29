@@ -6,6 +6,7 @@ import discord
 from discord.ext import commands
 import config
 import support
+import timers
 import cogs.database as db
 
 
@@ -146,6 +147,20 @@ class Events(commands.Cog):
         except Exception as e:
             log.error("Error adding new user %s to DB: %s", member, e)
 
+        # Discord removes the roles of a user who leaves: a timed mute goes on
+        try:
+            row = await timers.find_timer(self.database, str(member.id), "mute")
+            now = datetime.now(tz_TX).replace(tzinfo=None)
+            if row and datetime.strptime(row['endMute'], TIME_FORMAT) > now:
+                await member.add_roles(member.guild.get_role(config.MUTE_ID), reason="Muted before leaving")
+                log.info("User %s rejoined during a timed mute: role added again", member)
+        except Exception:
+            log.exception("Mute check of new member %s failed", member)
+
+    @commands.Cog.listener()
+    async def on_member_unban(self, guild, user):
+        """End the tempban timer: else its old end would cancel a later ban."""
+        await timers.end_timer(self.database, str(user.id), "ban")
 
 
     @commands.Cog.listener()
@@ -166,7 +181,11 @@ class Events(commands.Cog):
         # Add ban log to DB. The Unban button needs the same reason text for delBan:
         # it is stored in the embed.
         reason = ban_entry.reason or NO_BAN_REASON
-        await self.database.addBan(str(user.id), str(user), reason)
+        try:
+            await self.database.addBan(str(user.id), str(user), reason)
+        except Exception:
+            # The log embed and its Unban button must appear all the same
+            log.exception("Ban of %s not stored", user.id)
 
         author = None
 
@@ -421,7 +440,7 @@ async def issue_warn(self, message, warning):
             except:
                 print("Error sending message to user for warning.")
             await message.guild.kick(message.author, reason=reason)
-        elif count == 4:
+        elif count >= 4:
             reason = "Ban: Multiple kicks for violation of 14-day rule in JAC"
             #await self.database.addBan(str(message.author.id), str(message.author.name), reason)
             try:

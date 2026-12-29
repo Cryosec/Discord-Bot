@@ -1,3 +1,10 @@
+# Secrets and local config: the container gets them from the /app volume, never from the image
+**/.env
+**/.env.*
+/config.py
+.claude/
+tests/
+
 base/
 botenv/
 **/__pycache__/

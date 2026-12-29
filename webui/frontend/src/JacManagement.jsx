@@ -216,7 +216,7 @@ function JacManagement() {
             </div>
             <div>
               <label htmlFor="jacLink" className="block text-sm font-medium text-gray-700 mb-1">Link</label>
-              <input type="url" id="jacLink" value={newLink} onChange={(e) => setNewLink(e.target.value)} placeholder="http://example.com/jac" className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" required />
+              <input type="url" id="jacLink" value={newLink} onChange={(e) => setNewLink(e.target.value)} placeholder="https://discord.gg/yourclan" className="w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500" required />
             </div>
             <div>
               <button type="submit" disabled={isLoading} className="w-full px-4 py-2 bg-green-600 text-white rounded-md hover:bg-green-700 transition duration-150 disabled:opacity-50 disabled:cursor-not-allowed focus:outline-none focus:ring-2 focus:ring-green-500 focus:ring-offset-2">

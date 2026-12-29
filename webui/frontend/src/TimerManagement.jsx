@@ -306,7 +306,7 @@ function TimerManagement() {
        )}
        {/* Confirmation Modal */}
        <ConfirmationModal isOpen={isModalOpen} onClose={handleCloseModal} onConfirm={handleConfirmDelete} title="Confirm Deletion">
-         Are you sure you want to delete the timer for user ID: <strong className="font-semibold">{itemToDelete}</strong>? This will immediately unmute/unban them if the timer hasn't expired.
+         Are you sure you want to delete the timer for user ID: <strong className="font-semibold">{itemToDelete}</strong>? This only deletes the timer: the bot will not unmute or unban the user when it would have ended. A muted or banned user stays so until a moderator removes the mute or ban on Discord.
        </ConfirmationModal>
      </div>
    );

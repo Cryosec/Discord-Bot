@@ -152,8 +152,16 @@ async def on_application_command_error(ctx, error):
     """Log the error output by application commands."""
     if isinstance(error, commands.CommandOnCooldown):
         await ctx.respond("This command is currently on cooldown.", ephemeral=True)
-    else:
-        raise error
+        return
+    # Without an answer Discord shows only "The application did not respond"
+    denied = isinstance(error, (commands.CheckFailure, discord.CheckFailure))
+    try:
+        await ctx.respond("You cannot use this command." if denied
+                          else "The command failed, see the bot logs.", ephemeral=True)
+    except discord.HTTPException as err:
+        log.error("Unable to answer a failed command: %s", err)
+    if not denied:
+        log.error("Application command failed", exc_info=error)
 
 
 bot.run(str(TOKEN), reconnect=True)

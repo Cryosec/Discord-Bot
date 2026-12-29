@@ -15,6 +15,35 @@ TIME_FORMAT = "%b-%d-%Y %H:%M:%S"
 JAC_DAYS = 14
 
 
+async def find_timer(database, user_id: str, kind: str, end: str = None):
+    """Row of a running "mute" or "ban" timer, None if it is not running.
+
+    With `end`, the stored end must still be `end`: a newer command can have
+    replaced the timer.
+    """
+    row = next((r for r in await database.getTimers() if str(r['user_id']) == user_id), None)
+    if row is None or not row[kind]:
+        return None
+    if end is not None and row["endMute" if kind == "mute" else "endBan"] != end:
+        return None
+    return row
+
+
+async def end_timer(database, user_id: str, kind: str, end: str = None) -> bool:
+    """End the "mute" or "ban" timer of a user. False if it is not running (see find_timer).
+
+    One row holds both timers: delete the row only when the other timer is not running.
+    """
+    row = await find_timer(database, user_id, kind, end)
+    if row is None:
+        return False
+    if row["ban" if kind == "mute" else "mute"]:
+        await (database.endTimerMute if kind == "mute" else database.endTimerBan)(user_id)
+    else:
+        await database.delTimer(user_id)
+    return True
+
+
 async def check_jac_timers(database, now):
     """Remove the JAC entries older than 14 days. A bad row does not stop the others."""
     for elem in await database.getJac():
@@ -23,7 +52,8 @@ async def check_jac_timers(database, now):
         except (TypeError, ValueError):
             log.error("JAC entry of %s has an invalid date %r, not pruned", elem.get('user_id'), elem.get('date'))
             continue
-        if entry_time + timedelta(days=JAC_DAYS) < now:
+        # Not entry_time + 14 days: that overflows for a date in the year 9999
+        if entry_time < now - timedelta(days=JAC_DAYS):
             print(f"Removing entry for {elem['user_id']}")
             await database.delJac(elem['user_id'])
 

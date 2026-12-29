@@ -1,5 +1,6 @@
 # pylint: disable=F0401, W0702, W0703, W0105, W0613, W1203, E1101, E0401, W0603
 import os
+import re
 import sys
 import logging
 from logging.handlers import RotatingFileHandler
@@ -130,6 +131,10 @@ app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
 
 # Initialize the session extension
 Session(app)
+if not hasattr(app.session_interface, 'regenerate'):
+    # The login needs it (session fixation), and the logout revokes the session ID
+    log.critical("Flask-Session is too old: regenerate() is missing.")
+    sys.exit("Error: Flask-Session >= 0.8 is required.")
 
 # --- Database Connection Handling (Keep Existing) ---
 # No str(): str(None) is 'None', which would pass the check below
@@ -222,12 +227,45 @@ BOT_TIME_FORMAT = "%b-%d-%Y %H:%M:%S"
 def is_bot_date(value):
     """True if the bot can parse the date string."""
     try:
-        datetime.strptime(value, BOT_TIME_FORMAT)
-        return True
+        # Date arithmetic of the bot overflows near the year 9999
+        return 2000 <= datetime.strptime(value, BOT_TIME_FORMAT).year <= 2100
     except (TypeError, ValueError):
         return False
 
 BAD_DATE_ERROR = 'Invalid date: expected the bot format "%b-%d-%Y %H:%M:%S" (US/Central), e.g. "Oct-29-2026 14:30:00"'
+
+# --- Input validation ---
+TEXT_MAX = 150 # warn_reasons.reason and warn_user.tag
+LINK_MAX = 255 # jac.link after migrations/2026-12-29_jac_link.sql
+ER_DATA_TOO_LONG = 1406
+_USER_ID = re.compile(r'[0-9]{17,20}')
+_INVITE_LINK = re.compile(r'(https?://)?(www\.)?(discord\.gg|discord(app)?\.com/invite)/[\w-]+/?(\?\S*)?', re.ASCII | re.IGNORECASE)
+
+def _is_text(value, limit):
+    return isinstance(value, str) and 0 < len(value) <= limit
+
+INPUT_RULES = {
+    'user_id': (lambda v: isinstance(v, str) and _USER_ID.fullmatch(v), "user_id must be a Discord ID (17 to 20 digits)"),
+    'link': (lambda v: _is_text(v, LINK_MAX) and _INVITE_LINK.fullmatch(v), "link must be a Discord invite, like https://discord.gg/yourclan"),
+    'date': (is_bot_date, BAD_DATE_ERROR),
+    'endMute': (is_bot_date, BAD_DATE_ERROR),
+    'endBan': (is_bot_date, BAD_DATE_ERROR),
+    'tag': (lambda v: _is_text(v, TEXT_MAX), f"tag must be a text of at most {TEXT_MAX} characters"),
+    'reason': (lambda v: _is_text(v, TEXT_MAX), f"reason must be a text of at most {TEXT_MAX} characters"),
+}
+
+def input_error(data, *fields):
+    """Error text for a JSON body, None if every field is present and valid."""
+    if not isinstance(data, dict):
+        return "Request body must be a JSON object"
+    missing = [field for field in fields if not data.get(field)]
+    if missing:
+        return f"Missing required fields: {', '.join(missing)}"
+    for field in fields:
+        valid, message = INPUT_RULES[field]
+        if not valid(data[field]):
+            return message
+    return None
 
 def handle_db_error(conn, error, failure_message_prefix, log_context, status_code=500):
     """Logs error, rolls back transaction, and returns error response."""
@@ -238,6 +276,8 @@ def handle_db_error(conn, error, failure_message_prefix, log_context, status_cod
             log.warning(f"{log_context}: Transaction rolled back due to operation error.")
     except mariadb.Error as rb_error:
         log.error(f"{log_context}: Error during rollback after operation failure: %s", rb_error)
+    if getattr(error, 'errno', None) == ER_DATA_TOO_LONG:
+        return jsonify({"error": f"{failure_message_prefix}: a value is too long for the database"}), 400
     # Avoid sending detailed errors to client in production
     error_detail = str(error) if app.debug else "Internal server error."
     return jsonify({"error": f"{failure_message_prefix}: Operation failed", "details": error_detail}), status_code
@@ -291,6 +331,38 @@ def is_revoked(user_id):
         return True
 
 
+# The same race exists at logout: a request that ends after it writes the old
+# session back. The ID of a logged-out session stays denied for as long as that
+# session could live. The next login gets a new ID (regenerate).
+REVOKED_SID_PREFIX = 'revoked-sid:'
+
+
+def mark_logged_out():
+    """Denies the current session ID. False if Redis cannot store it."""
+    sid = getattr(session, 'sid', None)
+    if sid is None:
+        return True
+    try:
+        redis_client.set(f'{REVOKED_SID_PREFIX}{sid}', '1',
+                         ex=int(app.permanent_session_lifetime.total_seconds()))
+        return True
+    except Exception as e:
+        log.error(f"Could not write the logout key: {e}")
+        return False
+
+
+def is_logged_out():
+    """True if this session ID logged out. Fails closed (True) if Redis cannot be read."""
+    sid = getattr(session, 'sid', None)
+    if sid is None:
+        return False
+    try:
+        return bool(redis_client.exists(f'{REVOKED_SID_PREFIX}{sid}'))
+    except Exception as e:
+        log.error(f"Could not read the logout key: {e}. Denying the request.")
+        return True
+
+
 def fetch_member_roles(user_id):
     """Returns the guild role IDs of the user (set), or None if not a member (404).
     Raises TransientRoleCheckError on any other error."""
@@ -322,6 +394,9 @@ def ensure_mod():
     ROLE_MAX_UNVERIFIED after the last successful check."""
     user_id = session.get('user_id')
     if not user_id or not session.get('is_authorized'):
+        return False
+    if is_logged_out():
+        session.clear()
         return False
     if is_revoked(user_id): # First: before every other branch
         log.warning(f"User {user_id} is revoked. Logging out.")
@@ -557,8 +632,9 @@ def discord_callback():
     session['is_authorized'] = True # Mark user as authorized moderator
     session['roles_checked_at'] = _now() # Roles verified just now
     session.permanent = True # Use the app's permanent session lifetime
-    # New sid against session fixation. Flask-Session's regenerate() does nothing
-    # on an empty session, so it runs after the keys above are set.
+    # New sid against session fixation, and because a logged-out sid stays denied.
+    # Flask-Session's regenerate() does nothing on an empty session, so it runs
+    # after the keys above are set. Checked at startup for the Redis sessions.
     regenerate = getattr(app.session_interface, 'regenerate', None)
     if regenerate is not None:
         regenerate(session)
@@ -584,6 +660,8 @@ def auth_status():
 def logout():
     """Logs the user out by clearing the session."""
     log.info(f"Logging out user {session.get('user_id')}")
+    if session.get('user_id'):
+        mark_logged_out()
     session.clear()
     return jsonify({"message": "Logged out successfully"}), 200
 
@@ -641,14 +719,12 @@ def add_jac_entry():
     if not request.is_json: return jsonify({"error": "Request must be JSON"}), 400
 
     data = request.get_json()
+    error = input_error(data, 'user_id', 'link', 'date')
+    if error: return jsonify({"error": error}), 400
     user_id = data.get('user_id')
     link = data.get('link')
-    date_str = data.get('date') # Expecting date as string, e.g., YYYY-MM-DD HH:MM:SS
+    date_str = data.get('date') # In BOT_TIME_FORMAT
 
-    if not user_id or not link or not date_str:
-        return jsonify({"error": "Missing required fields: user_id, link, date"}), 400
-    if not is_bot_date(date_str): return jsonify({"error": BAD_DATE_ERROR}), 400
-    # TODO: Add input validation for link format
 
     try:
         statement = "INSERT INTO jac (user_id, link, date) VALUES (%s, %s, %s)"
@@ -725,10 +801,10 @@ def add_mute_timer():
     if not conn or not cur: return jsonify({"error": "Database connection failed"}), 500
     if not request.is_json: return jsonify({"error": "Request must be JSON"}), 400
     data = request.get_json()
+    error = input_error(data, 'user_id', 'endMute')
+    if error: return jsonify({"error": error}), 400
     user_id = data.get('user_id')
     endMute = data.get('endMute')
-    if not user_id or not endMute: return jsonify({"error": "Missing required fields: user_id, endMute"}), 400
-    if not is_bot_date(endMute): return jsonify({"error": BAD_DATE_ERROR}), 400
     try:
         statement = """
             INSERT INTO timers (user_id, ban, mute, endBan, endMute) VALUES (%s, false, true, NULL, %s)
@@ -752,10 +828,10 @@ def add_ban_timer():
     if not conn or not cur: return jsonify({"error": "Database connection failed"}), 500
     if not request.is_json: return jsonify({"error": "Request must be JSON"}), 400
     data = request.get_json()
+    error = input_error(data, 'user_id', 'endBan')
+    if error: return jsonify({"error": error}), 400
     user_id = data.get('user_id')
     endBan = data.get('endBan')
-    if not user_id or not endBan: return jsonify({"error": "Missing required fields: user_id, endBan"}), 400
-    if not is_bot_date(endBan): return jsonify({"error": BAD_DATE_ERROR}), 400
     try:
         statement = """
             INSERT INTO timers (user_id, ban, mute, endBan, endMute) VALUES (%s, true, false, %s, NULL)
@@ -857,12 +933,12 @@ def add_warning():
     if not request.is_json: return jsonify({"error": "Request must be JSON"}), 400
 
     data = request.get_json()
+    error = input_error(data, 'user_id', 'tag', 'reason')
+    if error: return jsonify({"error": error}), 400
     user_id = data.get('user_id')
     tag = data.get('tag')
     reason = data.get('reason')
 
-    if not user_id or not tag or not reason:
-        return jsonify({"error": "Missing required fields: user_id, tag, reason"}), 400
 
     try:
         # Use INSERT ... ON DUPLICATE KEY UPDATE for warn_user
@@ -954,12 +1030,12 @@ def add_kick():
     if not request.is_json: return jsonify({"error": "Request must be JSON"}), 400
 
     data = request.get_json()
+    error = input_error(data, 'user_id', 'tag', 'reason')
+    if error: return jsonify({"error": error}), 400
     user_id = data.get('user_id')
     tag = data.get('tag')
     reason = data.get('reason') # Kick reason is stored in warn_reasons
 
-    if not user_id or not tag or not reason:
-        return jsonify({"error": "Missing required fields: user_id, tag, reason"}), 400
 
     try:
         # Update warn_user: Increment kicks count
@@ -1044,12 +1120,12 @@ def add_ban():
     if not request.is_json: return jsonify({"error": "Request must be JSON"}), 400
 
     data = request.get_json()
+    error = input_error(data, 'user_id', 'tag', 'reason')
+    if error: return jsonify({"error": error}), 400
     user_id = data.get('user_id')
     tag = data.get('tag')
     reason = data.get('reason') # Ban reason stored in warn_reasons
 
-    if not user_id or not tag or not reason:
-        return jsonify({"error": "Missing required fields: user_id, tag, reason"}), 400
 
     try:
         # Update warn_user: Increment bans count

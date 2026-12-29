@@ -7,6 +7,7 @@ from discord.ext import commands
 from discord.commands import slash_command
 from datetime import timedelta
 import config
+import support
 import cogs.moderation_slash as mod
 
 
@@ -74,8 +75,9 @@ class UsersSlash(commands.Cog):
         )
 
     # /me Command
-    @commands.cooldown(1, 86400, commands.BucketType.member)
+    # The cooldown goes below slash_command: above it, the cog's copy of the command loses it
     @slash_command(guild_ids=[config.GUILD], name="me")
+    @commands.cooldown(1, 86400, commands.BucketType.member)
     async def me(self, ctx):
         """Get information on the account of the user calling the command."""
         member = ctx.author
@@ -115,7 +117,7 @@ class UsersSlash(commands.Cog):
         embed.add_field(name="Creation date", value=creation_date, inline=True)
         embed.add_field(name="Last join", value=joined, inline=True)
         embed.add_field(name="Boosting since", value=boosting, inline=False)
-        embed.add_field(name="Roles", value=role_list, inline=False)
+        embed.add_field(name="Roles", value=support.clip(role_list, 1024), inline=False)
 
         embed.set_author(icon_url=self.bot.user.display_avatar.url, name=self.bot.user.name)
         embed.set_footer(text=config.FOOTER)
@@ -123,8 +125,8 @@ class UsersSlash(commands.Cog):
         await ctx.respond(embed=embed)
 
     # /rr Command
-    @commands.cooldown(1, 86400, commands.BucketType.user)
     @slash_command(guild_ids=[config.GUILD], name="rr")
+    @commands.cooldown(1, 86400, commands.BucketType.user)
     async def russian_roulette(self, ctx):
         """Russian Roulette for users. Lose, and you get banned. Can be used once per day."""
         role = ctx.guild.get_role(config.MOD_ID)

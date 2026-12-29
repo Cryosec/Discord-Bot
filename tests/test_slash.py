@@ -17,6 +17,7 @@ def _ctx():
     ctx = MagicMock()
     ctx.respond = AsyncMock()
     ctx.send = AsyncMock()
+    ctx.defer = AsyncMock()
     return ctx
 
 
@@ -175,6 +176,8 @@ def _timer_cog(monkeypatch, row=None):
         if row is not None:
             return [row]
         stored = cog.database.addTimerMute.call_args or cog.database.addTimerBan.call_args
+        if stored is None:
+            return []
         user_id, end = stored.args
         mute = cog.database.addTimerMute.call_args is not None
         return [{"user_id": user_id, "ban": int(not mute), "mute": int(mute),
@@ -216,6 +219,8 @@ def test_mute_end_keeps_a_running_tempban(monkeypatch):
     member = _member()
 
     def timers():
+        if cog.database.addTimerMute.call_args is None:
+            return []
         _, end = cog.database.addTimerMute.call_args.args
         return [{"user_id": "7", "ban": 1, "mute": 1, "endBan": "Dec-01-2026 10:00:00", "endMute": end}]
 
